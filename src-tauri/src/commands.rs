@@ -1,75 +1,67 @@
+use std::path::PathBuf;
+
+use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
-use crate::api;
-use crate::catalog;
-use crate::model::{AppState, License, Product, Settings};
-use crate::store;
+use crate::model::{AppState, License};
+use crate::{api, catalog, store};
 
 #[tauri::command]
-pub fn load_state(app: tauri::AppHandle) -> Result<AppState, String> {
-    let settings = store::load(&app)?;
-    let installed = store::installed_slugs(&settings.install_dir);
-    Ok(AppState {
-        settings,
-        installed,
-        catalog: catalog::products(),
-    })
+pub fn load_state(app: AppHandle) -> Result<AppState, String> {
+    Ok(store::state(store::load(&app)?))
 }
 
 #[tauri::command]
-pub fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
-    store::save(&app, &settings)
-}
-
-#[tauri::command]
-pub async fn verify_key(app: tauri::AppHandle, key: String) -> Result<License, String> {
+pub async fn redeem_key(app: AppHandle, key: String) -> Result<AppState, String> {
+    let key = key.trim().to_string();
+    if key.is_empty() {
+        return Err("Zadej licenční klíč.".into());
+    }
     let mut settings = store::load(&app)?;
-    if settings.api_base.trim().is_empty() {
-        return Err("Nastav adresu API.".into());
+    let mut found = false;
+    let mut message = String::new();
+    for (slug, product) in catalog::PRODUCTS {
+        let result = api::verify(product, &key).await?;
+        if result.valid {
+            let license = License {
+                key: key.clone(),
+                owner: result.owner.unwrap_or_default(),
+            };
+            settings.licenses.insert(slug.to_string(), license);
+            found = true;
+        } else if result.message != "Unknown product." {
+            message = result.message;
+        }
     }
-    let license = api::verify_key(&settings.api_base, key.trim()).await?;
-    settings.license_key = key.trim().to_string();
-    settings.valid = license.valid;
-    settings.message = license.message.clone();
-    settings.owner = license.owner.clone();
+    if !found {
+        return Err(if message.is_empty() {
+            "Server nezná žádný produkt, zkontroluj názvy v catalog.rs.".into()
+        } else {
+            message
+        });
+    }
     store::save(&app, &settings)?;
-    Ok(license)
+    Ok(store::state(settings))
 }
 
 #[tauri::command]
-pub async fn refresh_products(app: tauri::AppHandle) -> Result<Vec<Product>, String> {
-    let settings = store::load(&app)?;
-    if settings.api_base.trim().is_empty() {
-        return Ok(catalog::products());
-    }
-    api::fetch_products(&settings.api_base).await
+pub fn remove_license(app: AppHandle, slug: String) -> Result<AppState, String> {
+    let mut settings = store::load(&app)?;
+    settings.licenses.remove(&slug);
+    store::save(&app, &settings)?;
+    Ok(store::state(settings))
 }
 
 #[tauri::command]
-pub async fn download_plugin(app: tauri::AppHandle, slug: String) -> Result<String, String> {
-    catalog::require(&slug)?;
-    let settings = store::load(&app)?;
-    if !settings.valid {
-        return Err("Nejdřív ověř licenci.".into());
-    }
-    if settings.api_base.trim().is_empty() {
-        return Err("Nastav adresu API.".into());
-    }
-    if settings.install_dir.trim().is_empty() {
-        return Err("Vyber složku pluginů.".into());
-    }
-    let dest = std::path::PathBuf::from(&settings.install_dir).join(format!("{slug}.jar"));
-    let owner = if settings.owner.trim().is_empty() {
-        None
-    } else {
-        Some(settings.owner.as_str())
-    };
-    api::download_jar(&settings.api_base, &slug, owner, &dest).await?;
-    Ok(dest.to_string_lossy().to_string())
+pub fn set_folder(app: AppHandle, dir: String) -> Result<AppState, String> {
+    let mut settings = store::load(&app)?;
+    settings.install_dir = dir.trim().to_string();
+    store::save(&app, &settings)?;
+    Ok(store::state(settings))
 }
 
 #[tauri::command]
-pub async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+pub async fn pick_folder(app: AppHandle) -> Result<AppState, String> {
     let dialog_app = app.clone();
     let picked = tokio::task::spawn_blocking(move || {
         dialog_app
@@ -80,16 +72,34 @@ pub async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String
     })
     .await
     .map_err(|e| e.to_string())?;
-    let Some(path) = picked else {
-        return Ok(None);
-    };
-    let folder = path
-        .into_path()
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .to_string();
     let mut settings = store::load(&app)?;
-    settings.install_dir = folder.clone();
-    store::save(&app, &settings)?;
-    Ok(Some(folder))
+    if let Some(path) = picked {
+        let path = path.into_path().map_err(|e| e.to_string())?;
+        settings.install_dir = path.to_string_lossy().into_owned();
+        store::save(&app, &settings)?;
+    }
+    Ok(store::state(settings))
+}
+
+#[tauri::command]
+pub async fn download_plugin(app: AppHandle, slug: String) -> Result<String, String> {
+    let product = catalog::server_name(&slug)?;
+    let settings = store::load(&app)?;
+    let license = settings
+        .licenses
+        .get(&slug)
+        .ok_or("Pro tento modul nemáš licenci.")?;
+    if settings.install_dir.is_empty() {
+        return Err("Vyber složku pluginů.".into());
+    }
+    let bytes = api::download(product, &license.key).await?;
+    let dir = PathBuf::from(&settings.install_dir);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let dest = dir.join(format!("{slug}.jar"));
+    tokio::fs::write(&dest, bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(dest.to_string_lossy().into_owned())
 }
