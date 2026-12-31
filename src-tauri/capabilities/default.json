@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "STARLIGHT WORLDS",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}
