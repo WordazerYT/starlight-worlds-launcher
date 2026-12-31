@@ -1,50 +1,40 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    pub api_base: String,
     pub install_dir: String,
-    pub license_key: String,
-    pub owner: String,
-    pub valid: bool,
-    pub message: String,
+    pub licenses: BTreeMap<String, License>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            api_base: String::new(),
             install_dir: "C:\\server\\plugins".to_string(),
-            license_key: String::new(),
-            owner: String::new(),
-            valid: false,
-            message: String::new(),
+            licenses: BTreeMap::new(),
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct License {
+    pub key: String,
+    pub owner: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Verification {
     pub valid: bool,
     #[serde(default)]
     pub message: String,
     #[serde(default)]
-    pub owner: String,
+    pub owner: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Product {
-    pub slug: String,
-    pub name: String,
-    pub version: String,
-    pub description: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Serialize)]
 pub struct AppState {
     pub settings: Settings,
     pub installed: Vec<String>,
-    pub catalog: Vec<Product>,
 }
