@@ -1,12 +1,12 @@
 [package]
-name = "starlight-worlds"
+name = "starlight-plugins"
 version = "0.1.0"
 edition = "2021"
-description = "STARLIGHT WORLDS launcher"
+description = "STARLIGHT PLUGINS launcher"
 publish = false
 
 [[bin]]
-name = "starlight-worlds"
+name = "starlight-plugins"
 path = "src/main.rs"
 
 [build-dependencies]
